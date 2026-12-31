@@ -416,8 +416,8 @@ function renderAwardsCardsHtml(awards) {
   <p class="sub">(개근상 외에는 최소 ${MIN_TOTAL_GAMES}경기 이상 참여한 회원 기준)</p>`;
 }
 
-function rankPlayers(players) {
-  return players
+function renderRankingTablesHtml(players) {
+  const ranked = players
     .filter(p => p.games > 0)
     .sort((a, b) => {
       const decidedA = decided(a);
@@ -428,10 +428,6 @@ function rankPlayers(players) {
       if (b.wins !== a.wins) return b.wins - a.wins;
       return b.games - a.games;
     });
-}
-
-function renderRankingTablesHtml(players) {
-  const ranked = rankPlayers(players);
 
   if (ranked.length === 0) return '<p class="empty">집계할 경기 결과가 없습니다.</p>';
 
@@ -610,6 +606,20 @@ async function handleStats(env) {
   return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
+// 월간 순위는 승률이 아니라 전적 점수순 (점수가 같으면 득실차, 그다음 다승)
+const WIN_POINTS = 3;
+const DRAW_POINTS = 1;
+
+function recordPoints(p) {
+  return p.wins * WIN_POINTS + p.draws * DRAW_POINTS;
+}
+
+function rankByPoints(players) {
+  return players
+    .filter(p => p.games > 0)
+    .sort((a, b) => (recordPoints(b) - recordPoints(a)) || (b.pointDiff - a.pointDiff) || (b.wins - a.wins));
+}
+
 async function handleMonthlyStats(env, origin, month) {
   const headers = { ...corsHeaders(origin), 'Content-Type': 'application/json; charset=utf-8' };
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
@@ -622,9 +632,9 @@ async function handleMonthlyStats(env, origin, month) {
     return new Response(JSON.stringify({ error: String(e.message || e) }), { status: 502, headers });
   }
   const { players } = memberAggregates(files);
-  const ranking = rankPlayers(players).map(p => ({
+  const ranking = rankByPoints(players).map(p => ({
     name: p.name, days: p.days, games: p.games, record: `${p.wins}승 ${p.losses}패 ${p.draws}무`,
-    rate: pct(rate(p.wins, decided(p))), pointDiff: signed(p.pointDiff),
+    points: recordPoints(p), rate: pct(rate(p.wins, decided(p))), pointDiff: signed(p.pointDiff),
   }));
   return new Response(JSON.stringify({
     month,

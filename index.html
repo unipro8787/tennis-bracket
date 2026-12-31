@@ -1762,7 +1762,7 @@
   // 월간 통계 이미지용 화면 밖 요소. 공유용이라 다크 모드와 상관없이 항상 밝은 색으로 그린다
   function buildMonthStatsCaptureEl(data) {
     const cell = 'padding:9px 8px;border-bottom:1px solid #dde4da;white-space:nowrap;';
-    const heads = ['순위', '이름', '출석', '경기', '전적', '승률', '득실'];
+    const heads = ['순위', '이름', '출석', '경기', '전적', '점수', '승률', '득실'];
     const align = i => (i === 1 || i === 4 ? 'left' : 'center');
     const row = (values, tag, extra) => `<tr>${values.map((v, i) =>
       `<${tag} style="${cell}text-align:${align(i)};${extra(i)}">${escapeHtml(String(v))}</${tag}>`).join('')}</tr>`;
@@ -1777,9 +1777,10 @@
       <table style="width:100%;border-collapse:collapse;font-size:15px;">
         <thead>${row(heads, 'th', () => 'background:#145c39;color:#ffffff;font-size:13px;')}</thead>
         <tbody>${data.ranking.map((p, r) => row(
-          [r + 1, p.name, `${p.days}회`, p.games, p.record, p.rate, p.pointDiff], 'td',
+          [r + 1, p.name, `${p.days}회`, p.games, p.record, p.points, p.rate, p.pointDiff], 'td',
           i => (i === 1 || i === 5 ? 'font-weight:700;' : ''))).join('')}</tbody>
-      </table>`;
+      </table>
+      <div style="font-size:12px;color:#5f6f66;margin-top:12px;">점수: 승 3점 · 무 1점 · 패 0점 (동점이면 득실 순)</div>`;
     document.body.appendChild(wrap);
     return wrap;
   }
