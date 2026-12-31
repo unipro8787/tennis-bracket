@@ -2,6 +2,8 @@
 //  - POST /        : commits the submitted results text to results/<date>.txt
 //  - GET  /stats    : reads every results/*.txt file and renders an awards
 //                      report (출석왕/승률왕/케미 등) plus the rankings table
+//  - GET  /stats/<YYYY-MM> : rankings limited to one month, as JSON
+//                      (the page draws it into a shareable image)
 //  - GET  /state    : returns the shared roster/schedule state (from KV) so
 //                      every browser (KakaoTalk in-app, Safari, ...) sees the
 //                      same edits instead of each keeping its own localStorage
@@ -414,8 +416,8 @@ function renderAwardsCardsHtml(awards) {
   <p class="sub">(개근상 외에는 최소 ${MIN_TOTAL_GAMES}경기 이상 참여한 회원 기준)</p>`;
 }
 
-function renderRankingTablesHtml(players) {
-  const ranked = players
+function rankPlayers(players) {
+  return players
     .filter(p => p.games > 0)
     .sort((a, b) => {
       const decidedA = decided(a);
@@ -426,6 +428,10 @@ function renderRankingTablesHtml(players) {
       if (b.wins !== a.wins) return b.wins - a.wins;
       return b.games - a.games;
     });
+}
+
+function renderRankingTablesHtml(players) {
+  const ranked = rankPlayers(players);
 
   if (ranked.length === 0) return '<p class="empty">집계할 경기 결과가 없습니다.</p>';
 
@@ -559,12 +565,18 @@ async function handleGetResultDate(env, origin, date) {
 
 // ---- fetch + routing ----
 
-async function fetchResultFiles(env) {
-  const txtFiles = await listResultEntries(env);
+// month("YYYY-MM")를 주면 그 달 파일만 읽는다
+async function fetchResultFiles(env, month) {
+  const entries = await listResultEntries(env);
+  const txtFiles = month ? entries.filter(e => e.name.startsWith(`${month}-`)) : entries;
 
   const files = await Promise.all(txtFiles.map(async (entry) => {
     const fileResp = await fetch(entry.url, { headers: ghHeaders(env) });
-    if (!fileResp.ok) return null;
+    if (!fileResp.ok) {
+      // 한 달치에서 하루가 빠지면 수치가 크게 틀어지므로 조용히 넘기지 않는다
+      if (month) throw new Error(`GitHub error: ${entry.name} (${fileResp.status})`);
+      return null;
+    }
     const info = await fileResp.json();
     const content = base64ToUtf8(info.content.replace(/\n/g, ''));
     const date = entry.name.replace(/\.txt$/, '');
@@ -574,6 +586,16 @@ async function fetchResultFiles(env) {
   return files.filter(Boolean);
 }
 
+function memberAggregates(files) {
+  const agg = buildAggregates(files);
+  // 통계·수상은 현재 회원만 대상 (게스트·탈퇴자 제외). 회원의 경기 기록은
+  // 파트너/상대가 비회원이어도 그대로 반영된다.
+  const players = agg.players.filter(p => MEMBERS.has(p.name));
+  const pairs = agg.pairs.filter(pr => pr.players.every(n => MEMBERS.has(n)));
+  const h2h = agg.h2h.filter(e => MEMBERS.has(e.x) && MEMBERS.has(e.y));
+  return { players, pairs, h2h };
+}
+
 async function handleStats(env) {
   let files;
   try {
@@ -581,16 +603,34 @@ async function handleStats(env) {
   } catch (e) {
     return new Response(String(e.message || e), { status: 502 });
   }
-  const agg = buildAggregates(files);
-  // 통계·수상은 현재 회원만 대상 (게스트·탈퇴자 제외). 회원의 경기 기록은
-  // 파트너/상대가 비회원이어도 그대로 반영된다.
-  const players = agg.players.filter(p => MEMBERS.has(p.name));
-  const pairs = agg.pairs.filter(pr => pr.players.every(n => MEMBERS.has(n)));
-  const h2h = agg.h2h.filter(e => MEMBERS.has(e.x) && MEMBERS.has(e.y));
+  const { players, pairs, h2h } = memberAggregates(files);
   const awards = computeAwards(players, pairs, h2h, files.length);
   const markdown = renderAwardsMarkdown(awards);
   const html = renderStatsHtml(players, awards, markdown);
   return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+async function handleMonthlyStats(env, origin, month) {
+  const headers = { ...corsHeaders(origin), 'Content-Type': 'application/json; charset=utf-8' };
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    return new Response(JSON.stringify({ error: 'Invalid month' }), { status: 400, headers });
+  }
+  let files;
+  try {
+    files = await fetchResultFiles(env, month);
+  } catch (e) {
+    return new Response(JSON.stringify({ error: String(e.message || e) }), { status: 502, headers });
+  }
+  const { players } = memberAggregates(files);
+  const ranking = rankPlayers(players).map(p => ({
+    name: p.name, days: p.days, games: p.games, record: `${p.wins}승 ${p.losses}패 ${p.draws}무`,
+    rate: pct(rate(p.wins, decided(p))), pointDiff: signed(p.pointDiff),
+  }));
+  return new Response(JSON.stringify({
+    month,
+    dates: files.map(f => f.date).sort(),
+    ranking,
+  }), { status: 200, headers });
 }
 
 export default {
@@ -603,6 +643,10 @@ export default {
     }
     if (url.pathname === '/stats' && request.method === 'GET') {
       return handleStats(env);
+    }
+    const monthMatch = url.pathname.match(/^\/stats\/([^/]+)$/);
+    if (monthMatch && request.method === 'GET') {
+      return handleMonthlyStats(env, origin, monthMatch[1]);
     }
     if (url.pathname === '/results' && request.method === 'GET') {
       return handleListResultDates(env, origin);

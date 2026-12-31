@@ -411,7 +411,7 @@
     padding: 8px 0;
   }
 
-  #historyDateSelect {
+  #historyDateSelect, #statsMonthSelect {
     padding: 9px 10px;
     border-radius: 9px;
     border: 1px solid var(--border);
@@ -528,6 +528,11 @@
       <button class="btn btn-secondary" id="loadHistoryBtn" type="button">불러오기</button>
       <button class="btn btn-accent" id="historyStatsBtn" type="button">통계 보기 · 수상자</button>
       <span id="historyStatus" style="font-size:0.82rem; color:var(--muted);"></span>
+    </div>
+    <div class="row-actions" style="align-items:center; margin-top:10px;">
+      <select id="statsMonthSelect" aria-label="통계를 출력할 월"></select>
+      <button class="btn btn-secondary" id="monthStatsBtn" type="button">통계 출력</button>
+      <span id="monthStatsStatus" role="status" style="font-size:0.82rem; color:var(--muted);"></span>
     </div>
     <div id="historyContent" style="margin-top:14px;"></div>
   </div>
@@ -1194,7 +1199,7 @@
   // full-screen preview so the user can long-press (mobile) or right-click (desktop)
   // to save the image — this works even in restrictive in-app browsers where
   // share/download APIs are blocked or silently fail.
-  function openImagePreview(dataUrl) {
+  function openImagePreview(dataUrl, alt = '대진표') {
     const overlay = document.createElement('div');
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(10,14,10,0.92);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;';
 
@@ -1204,7 +1209,7 @@
 
     const img = document.createElement('img');
     img.src = dataUrl;
-    img.alt = '대진표';
+    img.alt = alt;
     img.style.cssText = 'max-width:100%;max-height:70vh;border-radius:10px;background:#fff;';
 
     const closeBtn = document.createElement('button');
@@ -1754,6 +1759,67 @@
   const historyContent = document.getElementById('historyContent');
   const historyStatus = document.getElementById('historyStatus');
 
+  const statsMonthSelect = document.getElementById('statsMonthSelect');
+  const monthStatsBtn = document.getElementById('monthStatsBtn');
+  const monthStatsStatus = document.getElementById('monthStatsStatus');
+
+  function formatMonth(month) {
+    const [y, m] = month.split('-');
+    return `${y}년 ${Number(m)}월`;
+  }
+
+  // 월간 통계 이미지용 화면 밖 요소. 공유용이라 다크 모드와 상관없이 항상 밝은 색으로 그린다
+  function buildMonthStatsCaptureEl(data) {
+    const cell = 'padding:9px 8px;border-bottom:1px solid #dde4da;white-space:nowrap;';
+    const heads = ['순위', '이름', '출석', '경기', '전적', '승률', '득실'];
+    const align = i => (i === 1 || i === 4 ? 'left' : 'center');
+    const row = (values, tag, extra) => `<tr>${values.map((v, i) =>
+      `<${tag} style="${cell}text-align:${align(i)};${extra(i)}">${escapeHtml(String(v))}</${tag}>`).join('')}</tr>`;
+
+    const days = data.dates.map(d => `${Number(d.slice(8))}일`).join(', ');
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:fixed;top:0;left:-99999px;width:680px;padding:28px;background:#ffffff;color:#17241c;';
+    wrap.style.fontFamily = getComputedStyle(document.body).fontFamily;
+    wrap.innerHTML = `
+      <div style="font-size:26px;font-weight:800;">🎾 ${formatMonth(data.month)} 통계</div>
+      <div style="font-size:13px;color:#5f6f66;margin:4px 0 18px;">총 ${data.dates.length}회 모임 (${days})</div>
+      <table style="width:100%;border-collapse:collapse;font-size:15px;">
+        <thead>${row(heads, 'th', () => 'background:#145c39;color:#ffffff;font-size:13px;')}</thead>
+        <tbody>${data.ranking.map((p, r) => row(
+          [r + 1, p.name, `${p.days}회`, p.games, p.record, p.rate, p.pointDiff], 'td',
+          i => (i === 1 || i === 5 ? 'font-weight:700;' : ''))).join('')}</tbody>
+      </table>`;
+    document.body.appendChild(wrap);
+    return wrap;
+  }
+
+  async function outputMonthStats() {
+    const month = statsMonthSelect.value;
+    if (!month) return;
+    monthStatsBtn.disabled = true;
+    monthStatsStatus.textContent = '통계 만드는 중…';
+    let captureEl = null;
+    try {
+      const resp = await fetch(`${RESULTS_WORKER_URL}/stats/${month}`);
+      if (!resp.ok) throw new Error(`stats ${resp.status}`);
+      const data = await resp.json();
+      if (data.ranking.length === 0) {
+        monthStatsStatus.textContent = '이 달에는 집계할 경기 결과가 없어요';
+        return;
+      }
+      captureEl = buildMonthStatsCaptureEl(data);
+      const canvas = await html2canvas(captureEl, { backgroundColor: '#ffffff', scale: 2 });
+      // 집계를 기다리는 사이 클릭 권한이 만료돼 공유 창이 막힐 수 있어 바로 미리보기로 띄운다
+      openImagePreview(canvas.toDataURL('image/png'), `${formatMonth(month)} 통계`);
+      monthStatsStatus.textContent = '';
+    } catch (err) {
+      monthStatsStatus.textContent = '통계 출력 실패 (잠시 후 다시 시도해 주세요)';
+    } finally {
+      if (captureEl) captureEl.remove();
+      monthStatsBtn.disabled = false;
+    }
+  }
+
   async function refreshHistoryDates() {
     try {
       const resp = await fetch(`${RESULTS_WORKER_URL}/results`);
@@ -1761,9 +1827,15 @@
       const { dates } = await resp.json();
       if (!Array.isArray(dates) || dates.length === 0) {
         historyDateSelect.innerHTML = '<option value="">저장된 결과가 없어요</option>';
+        statsMonthSelect.innerHTML = '<option value="">저장된 결과가 없어요</option>';
         return;
       }
       historyDateSelect.innerHTML = dates.map(d => `<option value="${d}">${d}</option>`).join('');
+      // 결과가 저장된 달만 최신순으로 보여준다. 목록을 다시 받아도 고른 달은 유지
+      const pickedMonth = statsMonthSelect.value;
+      const months = [...new Set(dates.map(d => d.slice(0, 7)))];
+      statsMonthSelect.innerHTML = months.map(m => `<option value="${m}">${formatMonth(m)}</option>`).join('');
+      if (months.includes(pickedMonth)) statsMonthSelect.value = pickedMonth;
     } catch (err) {
       // offline/blocked — leave whatever options were already there
     }
@@ -1793,6 +1865,7 @@
     document.getElementById('loadHistoryBtn').addEventListener('click', () => {
       loadHistoryDate(historyDateSelect.value);
     });
+    monthStatsBtn.addEventListener('click', outputMonthStats);
     // 지금까지 저장된 모든 결과로 집계한 어워드(수상자)·순위 페이지. Worker가 열 때마다 새로 집계한다
     document.getElementById('historyStatsBtn').addEventListener('click', () => {
       window.open(`${RESULTS_WORKER_URL}/stats`, '_blank');
